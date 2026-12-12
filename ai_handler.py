@@ -1,139 +1,99 @@
 import os
 import json
+import logging
 from datetime import datetime
 from google import genai
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-client = genai.Client(api_key=GEMINI_API_KEY)
+client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-# Use the 2.5 Flash model for consistency
 MODEL_ID = 'gemini-2.5-flash'
 
-def decompose_task(task_text):
-    """
-    Asks Gemini to break a task into discrete steps.
-    Returns a list of dicts: [{"description": "...", "is_ai_offloadable": bool}]
-    """
-    prompt = f"""
-    You are a task management expert. Break the following task into discrete, sequential, and actionable steps.
-    Each step should be clear and concise. 
-    
-    For each step, determine if it can be offloaded to an AI agent (e.g., drafting emails, writing code, summarizing information, brainstorming, outlining, research).
-    
-    Task: {task_text}
-    
-    Return the steps ONLY as a JSON array of objects.
-    Each object must have the following keys:
-    - "description": The description of the step.
-    - "is_ai_offloadable": A boolean (true or false) indicating whether this step can be offloaded to an AI agent.
-    
-    Example format:
-    [
-      {{"description": "Outline the blog post topics", "is_ai_offloadable": true}},
-      {{"description": "Draft the introduction paragraph", "is_ai_offloadable": true}},
-      {{"description": "Publish the blog post on WordPress", "is_ai_offloadable": false}}
-    ]
-    """
-    
-    response = client.models.generate_content(
-        model=MODEL_ID,
-        contents=prompt
-    )
-    # Attempt to parse JSON from the response
-    content = response.text.strip()
-    # Handle cases where Gemini wraps JSON in markdown blocks
+
+def _strip_json_fences(content):
+    content = content.strip()
     if content.startswith("```json"):
-        content = content.split("```json")[1].split("```")[0].strip()
+        content = content.split("```json", 1)[1].split("```", 1)[0].strip()
     elif content.startswith("```"):
-        content = content.split("```")[1].split("```")[0].strip()
-        
-    steps = json.loads(content)
-    return steps
+        content = content.split("```", 1)[1].split("```", 1)[0].strip()
+    return content
+
 
 def extract_metadata(task_text):
     """
-    Analyzes task text to extract metadata and a concise title.
+    Analyzes task text to extract lightweight metadata and a concise title.
+    Falls back gracefully if Gemini is unavailable or rate-limited.
     """
-    prompt = f"""
-    Analyze the following task and strictly infer the following parameters from the natural language (do not rely on explicit syntax):
-    1. Concise Title: A short, actionable version of the task.
-    2. Context: (e.g., office, home, errands, laptop) - single word.
-    3. Duration: (e.g., 15m, 1h, 4h).
-    4. Energy Required: An integer from 1 to 3 representing the physical/mental toll (1=Low/Easy, 2=Medium, 3=High/Draining).
-    5. Schedule: Extract any time-based scheduling information (e.g., "tomorrow 9am", "tonight"). Convert this to an ISO 8601 timestamp string (e.g., "2026-05-11T15:30:00"). Use the current date and time as a reference: {datetime.now().isoformat()}. If the user provides a time without a date, assume today. If the time has already passed today, assume tomorrow. If no schedule is found, return null.
-    6. Is Shiny Object: A boolean (true or false). True if the task is a 'Shiny Object' (e.g., a new project idea, hobby, or non-urgent creative task that the user wants to start but shouldn't immediately). False if it's a standard chore or actionable task.
-    
-    Task: {task_text}
-    
-    Return the result ONLY as a JSON object.
-    Example: {{"title": "Order batteries", "context": "home", "duration": "15m", "energy": 1, "scheduled_at": "2026-05-11T15:30:00", "is_shiny_object": false}}
-    """
-    
-    response = client.models.generate_content(
-        model=MODEL_ID,
-        contents=prompt
-    )
-    content = response.text.strip()
-    if content.startswith("```json"):
-        content = content.split("```json")[1].split("```")[0].strip()
-    elif content.startswith("```"):
-        content = content.split("```")[1].split("```")[0].strip()
-        
-    metadata = json.loads(content)
-    return metadata
+    if not client:
+        return {"title": task_text, "context": "general", "duration": "unknown", "scheduled_at": None, "is_shiny_object": False}
 
-def generate_morning_nudge(weather_data, calendar_data, task_summary):
-    """
-    Synthesizes reality data into a conversational morning nudge.
-    """
     prompt = f"""
-    You are a supportive personal assistant. It is 06:00 AM. 
-    Review the following reality data and write a short, conversational morning nudge for the user.
-    Do NOT use headings, bold labels, or bullet points. Use 2-3 sentences of cohesive prose.
-    
+    Analyze the following task and strictly infer the following parameters from natural language:
+    1. Concise Title: A short, actionable version of the task.
+    2. Context: Single word (e.g., home, farm, airbnb, errands, laptop, admin).
+    3. Duration: (e.g., 15m, 1h, 4h).
+    4. Schedule: Extract any time-based scheduling information (e.g., "tomorrow 9am", "next Monday"). Convert to an ISO 8601 date or timestamp string (e.g., "2026-05-11T15:30:00"). Reference now: {datetime.now().isoformat()}. If no schedule is found, return null.
+    5. Is Shiny Object: Boolean (true or false). True ONLY if this is a speculative new project idea or non-urgent someday brainstorm rather than an actionable task.
+
+    Task: {task_text}
+
+    Return ONLY a JSON object.
+    Example: {{"title": "Order batteries", "context": "errands", "duration": "15m", "scheduled_at": null, "is_shiny_object": false}}
+    """
+
+    try:
+        response = client.models.generate_content(model=MODEL_ID, contents=prompt)
+        return json.loads(_strip_json_fences(response.text))
+    except Exception as e:
+        logging.warning(f"Metadata extraction fallback for '{task_text}': {e}")
+        return {
+            "title": task_text,
+            "context": "general",
+            "duration": "unknown",
+            "scheduled_at": None,
+            "is_shiny_object": False,
+        }
+
+
+def generate_morning_nudge(weather_data, calendar_data, task_summary, github_summary=""):
+    """
+    Synthesizes reality data, due tasks/chores, and active GitHub issues
+    into a concise Morning Coffee Briefing for BuJo planning.
+    """
+    if not client:
+        return (
+            f"☕ Morning Briefing\n\n"
+            f"{weather_data}\n{calendar_data}\n\n"
+            f"{task_summary}\n\n"
+            f"GitHub Next:\n{github_summary}"
+        ).strip()
+
+    prompt = f"""
+    You are a calm, practical personal assistant. It is 06:00 AM and the user is having morning coffee with their Bullet Journal.
+    Write a short, scannable Morning Coffee Briefing based on the data below.
+    Keep it concise and guilt-free: highlight what's due today, the weather/schedule, and 1-2 concrete next steps so they can pick 1-3 things for their BuJo.
+
     WEATHER: {weather_data}
     CALENDAR: {calendar_data}
-    PENDING TASKS: {task_summary}
-    
+    GOOGLE TASKS:
+    {task_summary}
+    ACTIVE GITHUB ISSUES:
+    {github_summary}
+
     GUIDELINES:
-    1. Be nuanced with weather. If current is sunny but forecast says patchy rain, don't dismiss the whole day as "rainy".
-    2. Provide a gentle, realistic suggestion for the day's focus based on his schedule and the weather.
-    3. Keep it encouraging but brief.
-    
-    Example: Good morning! It's looking like a clear day in Brisbane and your calendar is relatively light, so it might be a perfect time to tackle some of those @yard tasks before it gets too hot. Otherwise, you've got plenty of @laptop items ready whenever you're settled.
+    1. Start with a brief 1-2 sentence weather & calendar reality check.
+    2. List today's due chores/todos clearly (bullet points are fine if brief).
+    3. Highlight the next concrete issue/step for Active Focus (Hypewriter / Spinneret) without overwhelming them.
     """
-    
+
     try:
-        response = client.models.generate_content(
-            model=MODEL_ID,
-            contents=prompt
-        )
+        response = client.models.generate_content(model=MODEL_ID, contents=prompt)
         return response.text.strip()
     except Exception as e:
-        print(f"Error generating nudge: {e}")
-        return "Good morning! I had trouble reaching the AI, but I hope you have a productive day."
-
-def offload_step(task_title, step_description, raw_text):
-    """
-    Uses Gemini to execute/draft content for a specific task step.
-    """
-    prompt = f"""
-    You are an AI assistant helping the user complete a step of their task.
-    
-    Task Title: {task_title}
-    Original Task Text: {raw_text}
-    
-    Specific Step to complete: {step_description}
-    
-    Please perform/complete this step for the user. 
-    Provide the draft, code, research, outline, email, or checklist requested. 
-    Make your response ready-to-use, practical, and highly detailed.
-    Do NOT include conversational meta-commentary (like "Here is the draft..." or "I hope this helps"). 
-    Just output the completed work directly. Use Markdown formatting if appropriate.
-    """
-    
-    response = client.models.generate_content(
-        model=MODEL_ID,
-        contents=prompt
-    )
-    return response.text.strip()
+        logging.error(f"Error generating morning nudge: {e}")
+        return (
+            f"☕ *Morning Coffee Briefing* (offline fallback)\n\n"
+            f"{weather_data}\n{calendar_data}\n\n"
+            f"{task_summary}\n\n"
+            f"*Active GitHub Next:*\n{github_summary}"
+        ).strip()

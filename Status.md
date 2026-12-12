@@ -1,12 +1,18 @@
 # Oneshot Tasks Status
 
 ### Current Status
-* **Bot Status:** Pivoted to V2 Architecture (Google Tasks Backend + Zero Syntax).
+* **Bot Status:** Streamlined V2.1 (Single-Step `Todo` / `Someday` + Morning Coffee Briefing + GitHub `next` Issue Surfacing).
 * **API Key Verification:** Confirmed unlinked API key works successfully on the standard Free Tier.
 * **Storage backend:** Google Tasks API (OAuth 2.0 user credentials). Local SQLite `database.py` deprecated.
-* **Deployment:** V2 changes successfully deployed to `/opt/docker/`.
+* **Deployment:** Ready for sync & rebuild to `/opt/docker/compose/oneshot-tasks/`.
 
 ---
+
+### Recent Changes (2026-12-12) - Streamlined Coffee Briefing & Removal of Decomp/Energy Polling
+* **Removed AI Decomposition & Energy Polling:** Stripped `decompose_task()`, `offload_step()`, `check_energy_job`, and the 4x/day energy check-ins from `bot.py`, `ai_handler.py`, and `tasks_handler.py` to eliminate out-of-context subtasks and alert fatigue.
+* **Aligned Google Tasks Lists:** Updated `tasks_handler.py` to target `Todo`, `Someday`, `Chore Cadence` (due today/overdue only), and `Active Focus`.
+* **Added GitHub Next-Issue Surfacing (`github_handler.py`):** Morning Coffee Briefing (`06:00` daily + `/nudge`) now pulls open issues from `GITHUB_REPOS`, preferring the `next` label and falling back to the lowest-numbered open issue.
+* **Updated Tests & Docs:** Replaced legacy SQLite tests in `test_oneshot.py` with unit tests for V2.1 capture markers, GitHub `next`-issue selection, and briefing formatting; updated `README.md` and `compose.yaml`.
 
 ### Recent Changes (2026-07-28) - Shiny Object Triage Update
 * **Shiny Object Triage Update:** Shiny objects are now saved directly to the 'Someday' Google Tasks list instead of a separate 'Incubator' list. The 30-day maturity date and Telegram check-in logic are preserved.
