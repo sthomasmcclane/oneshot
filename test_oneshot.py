@@ -1,10 +1,10 @@
 import unittest
+from unittest.mock import patch
 import bot
 import github_handler
-import ai_handler
 
 
-class TestOneshotV21(unittest.TestCase):
+class TestOneshotProgrammatic(unittest.TestCase):
     def test_parse_markers_plain_and_starred(self):
         clean, starred, is_idea = bot.parse_markers("Pay car registration #!")
         self.assertEqual(clean, "Pay car registration")
@@ -53,9 +53,21 @@ class TestOneshotV21(unittest.TestCase):
         self.assertIn("Taxes [due 2026-12-14]", text)
         self.assertIn("Hypewriter (#3)", text)
 
-    def test_strip_json_fences(self):
-        raw = '```json\n{"title": "Test"}\n```'
-        self.assertEqual(ai_handler._strip_json_fences(raw), '{"title": "Test"}')
+    @patch("bot.github_handler.get_active_projects_summary", return_value="• Hypewriter (#3): Test sync")
+    @patch("bot.tasks_handler.get_morning_briefing_tasks", return_value={
+        "today": "2026-12-12",
+        "chores_due": [],
+        "todo": [{"title": "Taxes", "due": "2026-12-14"}],
+        "active_focus": [],
+    })
+    @patch("bot.reality_handler.get_today_events", return_value="Your calendar is clear today.")
+    @patch("bot.reality_handler.get_weather", return_value="Sunny 28°C")
+    def test_build_morning_briefing_text(self, *_mocks):
+        msg = bot.build_morning_briefing_text()
+        self.assertIn("Morning Coffee Briefing", msg)
+        self.assertIn("Sunny 28°C", msg)
+        self.assertIn("Taxes [due 2026-12-14]", msg)
+        self.assertIn("Hypewriter (#3)", msg)
 
 
 if __name__ == "__main__":

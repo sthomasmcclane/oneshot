@@ -11,7 +11,7 @@ OneShot Tasks removes list-gardening overhead by capturing single-step tasks str
 ### 1. Single-Step Capture
 Send any natural-language message to the bot:
 * **Standard tasks** → saved directly as a single task in **`Todo`** (with optional `#!` to prefix `⭐`).
-* **Ideas (`idea: ...` or AI-detected)** → saved to **`Someday`** with a 30-day maturity date so shiny objects stay out of your daily view.
+* **Ideas (`idea: ...`)** → saved to **`Someday`** with a 30-day maturity date so shiny objects stay out of your daily view.
 
 ### 2. The "Now" View (`.` or `now`)
 Send `.` or `now` to surface **one** open task from `Todo` (prioritizing items due today or overdue), with inline `✅ Complete Task` and `⏭️ Not Now` buttons.
@@ -34,7 +34,6 @@ Synthesizes:
 1. Configure `.env` in your compose directory:
    ```env
    TELEGRAM_BOT_TOKEN=your_token_here
-   GEMINI_API_KEY=your_key_here
    DAILY_PUSH_CHAT_ID=your_telegram_id
    AUTHORIZED_USER_ID=your_telegram_id
    GITHUB_TOKEN=ghp_optional_pat_for_private_repos

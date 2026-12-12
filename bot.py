@@ -8,7 +8,6 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes, CallbackQueryHandler
 
 import tasks_handler
-import ai_handler
 import reality_handler
 import github_handler
 
@@ -44,42 +43,53 @@ def parse_markers(text):
 
 
 def format_tasks_for_briefing(briefing_data):
-    """Formats Google Tasks briefing data into a concise text block."""
+    """Formats Google Tasks briefing data into clean scannable sections."""
     today = briefing_data['today']
-    lines = []
+    sections = []
 
     chores = briefing_data.get('chores_due', [])
     if chores:
-        lines.append("Due Chores:")
-        for c in chores:
-            lines.append(f"• {c['title']} (due {c['due']})")
+        lines = ["🐄 Due Chores:"] + [f"• {c['title']} (due {c['due']})" for c in chores]
+        sections.append("\n".join(lines))
 
     todos = briefing_data.get('todo', [])
     if todos:
-        lines.append("Todo:")
+        lines = ["✅ Todo:"]
         for t in todos:
-            due_str = f" [due {t['due']}]" if t.get('due') else ""
-            if t.get('due') and t['due'] <= today:
-                due_str = f" [DUE {t['due']}]"
+            due = t.get('due')
+            if due and due <= today:
+                due_str = f" [DUE {due}]"
+            elif due:
+                due_str = f" [due {due}]"
+            else:
+                due_str = ""
             lines.append(f"• {t['title']}{due_str}")
+        sections.append("\n".join(lines))
 
     focus = briefing_data.get('active_focus', [])
     if focus:
-        lines.append("Active Focus:")
-        for f_item in focus:
-            lines.append(f"• {f_item['title']}")
+        lines = ["🎯 Active Focus:"] + [f"• {f_item['title']}" for f_item in focus]
+        sections.append("\n".join(lines))
 
-    return "\n".join(lines) if lines else "No open tasks in Todo or Chore Cadence today."
+    return "\n\n".join(sections) if sections else "No open tasks in Todo or Chore Cadence today."
 
 
 def build_morning_briefing_text():
-    """Gathers weather, calendar, Google Tasks, and GitHub next issues into a briefing."""
+    """Gathers weather, calendar, Google Tasks, and GitHub next issues into a deterministic briefing."""
+    now_str = datetime.datetime.now(ZoneInfo("Australia/Brisbane")).strftime("%a %d %b")
     weather = reality_handler.get_weather()
     calendar = reality_handler.get_today_events()
     briefing_data = tasks_handler.get_morning_briefing_tasks()
-    task_summary = format_tasks_for_briefing(briefing_data)
+    tasks_block = format_tasks_for_briefing(briefing_data)
     github_summary = github_handler.get_active_projects_summary()
-    return ai_handler.generate_morning_nudge(weather, calendar, task_summary, github_summary)
+
+    parts = [
+        f"☕ Morning Coffee Briefing ({now_str})",
+        f"🌤️ {weather}\n📅 {calendar}",
+        tasks_block,
+        f"🐙 GitHub Next:\n{github_summary}",
+    ]
+    return "\n\n".join(p for p in parts if p)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -102,7 +112,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def nudge_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    status_msg = await update.message.reply_text("☕ Brewing your briefing...")
+    status_msg = await update.message.reply_text("☕ Fetching your briefing...")
     try:
         msg = build_morning_briefing_text()
         await status_msg.edit_text(msg)
@@ -121,36 +131,28 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await surface_now_task(update, context)
         return
 
-    # 2. Single-Step Capture
-    status_msg = await update.message.reply_text("🧠 Saving task...")
+    # 2. Programmatic Single-Step Capture
     try:
         clean_text, is_starred, is_idea = parse_markers(raw_text)
-        ai_meta = ai_handler.extract_metadata(clean_text)
-        task_title = ai_meta.get('title') or clean_text
-
+        task_title = clean_text
         if is_starred and not task_title.startswith("⭐"):
             task_title = f"⭐ {task_title}"
 
-        if is_idea or ai_meta.get('is_shiny_object'):
+        if is_idea:
             tasks_handler.create_shiny_object(task_title)
-            confirmation = (
+            await update.message.reply_text(
                 f"✨ *Saved to Someday:* {task_title}\n"
-                f"I'll check back in 30 days before we commit any time to it."
+                f"I'll check back in 30 days before we commit any time to it.",
+                parse_mode="Markdown",
             )
-            await status_msg.edit_text(confirmation, parse_mode="Markdown")
             return
 
-        tasks_handler.create_task(task_title, ai_meta)
-        due_note = f" • Due: {ai_meta['scheduled_at'][:10]}" if ai_meta.get('scheduled_at') else ""
-        confirmation = (
-            f"✅ *{task_title}* saved to `Todo`!\n"
-            f"Context: {ai_meta.get('context', 'general')} • Duration: {ai_meta.get('duration', 'unknown')}{due_note}"
-        )
-        await status_msg.edit_text(confirmation, parse_mode="Markdown")
+        tasks_handler.create_task(task_title)
+        await update.message.reply_text(f"✅ *{task_title}* saved to `Todo`!", parse_mode="Markdown")
 
     except Exception as e:
-        logging.error(f"Error processing task: {e}")
-        await status_msg.edit_text(f"❌ Error: {e}")
+        logging.error(f"Error saving task: {e}")
+        await update.message.reply_text(f"❌ Error: {e}")
 
 
 async def surface_now_task(update, context):
@@ -262,8 +264,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         task_id = data.split("_", 1)[1]
         try:
             title = tasks_handler.get_shiny_object_title(task_id)
-            ai_meta = ai_handler.extract_metadata(title)
-            tasks_handler.create_task(title, ai_meta)
+            tasks_handler.create_task(title)
             tasks_handler.delete_shiny_object(task_id)
             await query.edit_message_text(f"🚀 *{title}* moved to `Todo`!", parse_mode="Markdown")
         except Exception as e:
@@ -287,22 +288,18 @@ def main():
     brisbane_tz = ZoneInfo("Australia/Brisbane")
 
     if application.job_queue:
-        # Morning Coffee Briefing at 06:00 Brisbane time
         application.job_queue.run_daily(
             morning_nudge_job,
             time=datetime.time(hour=6, minute=0, second=0, tzinfo=brisbane_tz),
         )
-        # 30-day Someday incubator check at 09:00
         application.job_queue.run_daily(
             check_incubator_job,
             time=datetime.time(hour=9, minute=0, second=0, tzinfo=brisbane_tz),
         )
-        # Daily check for 14-day stale tasks at 03:00
         application.job_queue.run_daily(
             check_decay_job,
             time=datetime.time(hour=3, minute=0, second=0, tzinfo=brisbane_tz),
         )
-        # Monthly review on the 1st of every month at 10:00
         application.job_queue.run_monthly(
             monthly_review_job,
             when=datetime.time(hour=10, minute=0, second=0, tzinfo=brisbane_tz),
